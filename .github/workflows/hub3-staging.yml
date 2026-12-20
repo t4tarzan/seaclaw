@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feat/gcp-hub3-staging
+      - feat/seaclaw-web-console
   pull_request:
     branches:
       - main
@@ -19,6 +20,8 @@ env:
   GCP_REGION: us-central1
   AR_REPO: hub3-apps
   IMAGE_NAME: seaclaw
+  WEB_IMAGE_NAME: seaclaw-web
+  RUNTIME_SA: hub3-staging-runtime@hub3-t4tarzan.iam.gserviceaccount.com
   WIF_PROVIDER: projects/561336358745/locations/global/workloadIdentityPools/github-t4tarzan/providers/github-actions
   WIF_SERVICE_ACCOUNT: hub3-ci-deployer@hub3-t4tarzan.iam.gserviceaccount.com
 
@@ -36,6 +39,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify web console syntax
+        run: node --check web/server.cjs
+
       - name: Install build deps & run C unit tests
         run: |
           sudo apt-get update -qq
@@ -43,7 +49,7 @@ jobs:
           make ARCH=generic PORTABLE=1 test-docker
 
   build-wolfi-image:
-    name: Build & Scan Wolfi Image (hub3)
+    name: Build, Scan & Deploy Wolfi Images (hub3)
     needs: security-and-test
     runs-on: ubuntu-latest
     steps:
@@ -63,26 +69,35 @@ jobs:
         if: github.event_name != 'pull_request'
         run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
 
-      - name: Build Wolfi image (PR validation only — no push)
+      - name: Build Wolfi images (PR validation only — no push)
         if: github.event_name == 'pull_request'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: false
-          load: true
-          tags: seaclaw:pr-${{ github.sha }}
+        run: |
+          docker build -f Dockerfile -t seaclaw:pr-${{ github.sha }} .
+          docker build -f Dockerfile.web -t seaclaw-web:pr-${{ github.sha }} .
 
-      - name: Build & push Wolfi image to hub3 Artifact Registry
+      - name: Build & push Wolfi daemon image to hub3 Artifact Registry
         if: github.event_name != 'pull_request'
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: Dockerfile
           push: true
           tags: |
             ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:staging
 
-      - name: Enforce Artifact Analysis CVE Gate (0 Critical / 0 High)
+      - name: Build & push Wolfi web console image to hub3 Artifact Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.web
+          push: true
+          tags: |
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.WEB_IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.WEB_IMAGE_NAME }}:staging
+
+      - name: Enforce Artifact Analysis CVE Gate on seaclaw daemon (0 Critical / 0 High)
         if: github.event_name != 'pull_request'
         run: |
           IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
@@ -95,7 +110,7 @@ jobs:
               MED="$(printf '%s' "$OUT" | jq '(.package_vulnerability_summary.vulnerabilities.MEDIUM // []) | length')"
               echo "Artifact Analysis scan complete: CRITICAL=$CRIT HIGH=$HIGH MEDIUM=$MED"
               if [ "$CRIT" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
-                echo "::error::Wolfi image failed CVE gate (CRITICAL=$CRIT, HIGH=$HIGH)"
+                echo "::error::Wolfi daemon image failed CVE gate (CRITICAL=$CRIT, HIGH=$HIGH)"
                 exit 1
               fi
               exit 0
@@ -104,3 +119,16 @@ jobs:
             sleep 10
           done
           echo "::warning::Artifact Analysis scan still pending after 60s; check GCP Console."
+
+      - name: Deploy PIN-gated seaclaw-web-staging to Cloud Run
+        if: github.event_name != 'pull_request'
+        run: |
+          gcloud run deploy seaclaw-web-staging \
+            --project="${{ env.GCP_PROJECT_ID }}" \
+            --region="${{ env.GCP_REGION }}" \
+            --image="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.WEB_IMAGE_NAME }}:${{ github.sha }}" \
+            --service-account="${{ env.RUNTIME_SA }}" \
+            --allow-unauthenticated \
+            --set-env-vars="NODE_ENV=production,SEACLAW_LLM_PROVIDER=gemini,SEACLAW_LLM_MODEL=gemini-2.5-flash" \
+            --set-secrets="STAGING_PIN=staging-pin:latest,GEMINI_API_KEY=seaclaw-gemini-api-key:latest" \
+            --cpu=1 --memory=512Mi --min-instances=0 --max-instances=3 --timeout=120
