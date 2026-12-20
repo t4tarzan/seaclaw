@@ -23,7 +23,7 @@ RUN make clean && make ARCH=generic PORTABLE=1 release
 FROM cgr.dev/chainguard/wolfi-base:latest
 
 RUN apk add --no-cache \
-        libcurl \
+        libcurl-openssl4 \
         sqlite-libs \
         ca-certificates \
     && mkdir -p /var/lib/seaclaw \
