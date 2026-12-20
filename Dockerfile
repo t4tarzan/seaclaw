@@ -1,48 +1,43 @@
-# Sea-Claw Docker Image (Production)
-# Multi-stage: build in builder, slim runtime image
+# Sea-Claw Docker Image (Production — Chainguard Wolfi, zero/minimal OS CVEs)
+# Multi-stage: build portable C11 release binary on Wolfi, run as nonroot (65532).
 #
-# First run auto-triggers onboarding wizard (asks for LLM + Telegram config).
-# Config persists in the /root/.config/seaclaw volume.
-#
-# Build:      docker build -t seaclaw .
-# Run:        docker run -it --rm -v seaclaw-data:/root/.config/seaclaw seaclaw
-# Test:       docker run --rm seaclaw test
-# Re-onboard: docker run -it --rm -v seaclaw-data:/root/.config/seaclaw seaclaw --onboard
+# Build: docker build -t seaclaw .
+# Run:   docker run --rm -v seaclaw-data:/var/lib/seaclaw seaclaw
 
-# ── Stage 1: Build ───────────────────────────────────────────
-FROM debian:bookworm-slim AS builder
+# ── Stage 1: Build (Wolfi) ────────────────────────────────────
+FROM cgr.dev/chainguard/wolfi-base:latest AS builder
 
-RUN apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends \
-        build-essential \
-        libcurl4-openssl-dev \
-        libsqlite3-dev \
-        ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache \
+        build-base \
+        curl-dev \
+        sqlite-dev \
+        ca-certificates
 
 WORKDIR /build
 COPY . .
 
-# Build release binary (tests run on host before commit; ASan is incompatible with Docker)
-RUN make clean && make release 2>&1
+# Portable release binary (no -march=native so images run cleanly on any GCP VM/CPU)
+RUN make clean && make ARCH=generic PORTABLE=1 release
 
-# ── Stage 2: Runtime ─────────────────────────────────────────
-FROM debian:bookworm-slim
+# ── Stage 2: Runtime (Wolfi minimal, nonroot) ─────────────────
+FROM cgr.dev/chainguard/wolfi-base:latest
 
-RUN apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends \
-        libcurl4 \
-        libsqlite3-0 \
+RUN apk add --no-cache \
+        libcurl \
+        sqlite-libs \
         ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && mkdir -p /var/lib/seaclaw \
+    && chown -R 65532:65532 /var/lib/seaclaw
 
 COPY --from=builder /build/dist/sea_claw /usr/local/bin/sea_claw
-COPY docker-entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY --chmod=0755 docker-entrypoint.sh /entrypoint.sh
 
-# Config + DB persist here (mount a named volume)
-RUN mkdir -p /root/.config/seaclaw
-VOLUME ["/root/.config/seaclaw"]
+ENV SEACLAW_CONFIG_DIR=/var/lib/seaclaw \
+    HOME=/var/lib/seaclaw
+
+VOLUME ["/var/lib/seaclaw"]
+
+USER 65532:65532
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["run"]

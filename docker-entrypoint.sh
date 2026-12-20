@@ -1,56 +1,28 @@
-#!/bin/bash
-set -e
+#!/bin/sh
+set -eu
 
-CONFIG_DIR="/root/.config/seaclaw"
-CONFIG_FILE="$CONFIG_DIR/config.json"
+CONFIG_DIR="${SEACLAW_CONFIG_DIR:-${HOME:-/var/lib/seaclaw}/.config/seaclaw}"
+CONFIG_FILE="${CONFIG_DIR}/config.json"
 
 case "${1:-run}" in
-    test)
-        echo "=== Running tests (Docker-safe, no ASan) ==="
-        cd /seaclaw
-        make test-docker 2>&1
-        echo ""
-        echo "=== All tests passed ==="
-        ;;
-    shell)
-        exec /bin/bash
-        ;;
-    build)
-        echo "=== Rebuilding release ==="
-        cd /seaclaw
-        make clean && make release 2>&1
-        echo "=== Done ==="
-        ;;
     doctor)
-        exec sea_claw --doctor --config "$CONFIG_FILE"
+        exec /usr/local/bin/sea_claw --doctor --config "$CONFIG_FILE"
         ;;
     --help|-h)
-        exec sea_claw --help
+        exec /usr/local/bin/sea_claw --help
         ;;
     --onboard)
-        # Force re-run onboarding
         mkdir -p "$CONFIG_DIR"
         cd "$CONFIG_DIR"
-        exec sea_claw --onboard
+        exec /usr/local/bin/sea_claw --onboard
         ;;
     *)
-        # First launch: if no config exists, run onboarding wizard
+        mkdir -p "$CONFIG_DIR"
         if [ ! -f "$CONFIG_FILE" ]; then
-            echo ""
-            echo "  ┌─────────────────────────────────────────┐"
-            echo "  │  🦀 Welcome to Sea-Claw (Docker)        │"
-            echo "  │  No configuration found.                 │"
-            echo "  │  Starting first-run setup wizard...      │"
-            echo "  └─────────────────────────────────────────┘"
-            echo ""
-            mkdir -p "$CONFIG_DIR"
+            echo "Sea-Claw: no config found at $CONFIG_FILE; starting onboarding..."
             cd "$CONFIG_DIR"
-            sea_claw --onboard
-            echo ""
-            echo "  Config saved to $CONFIG_FILE"
-            echo "  Starting Sea-Claw..."
-            echo ""
+            /usr/local/bin/sea_claw --onboard
         fi
-        exec sea_claw --config "$CONFIG_FILE" "$@"
+        exec /usr/local/bin/sea_claw --config "$CONFIG_FILE" "$@"
         ;;
 esac

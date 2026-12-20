@@ -1,0 +1,89 @@
+name: hub3 Staging (Wolfi + WIF)
+
+on:
+  push:
+    branches:
+      - main
+      - feat/gcp-hub3-staging
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_PROJECT_ID: hub3-t4tarzan
+  GCP_REGION: us-central1
+  AR_REPO: hub3-apps
+  IMAGE_NAME: seaclaw
+  WIF_PROVIDER: projects/561336358745/locations/global/workloadIdentityPools/github-t4tarzan/providers/github-actions
+  WIF_SERVICE_ACCOUNT: hub3-ci-deployer@hub3-t4tarzan.iam.gserviceaccount.com
+
+jobs:
+  security-and-test:
+    name: Secret Scan & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install build deps & run C unit tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libcurl4-openssl-dev libsqlite3-dev
+          make ARCH=generic PORTABLE=1 test-docker
+
+  build-wolfi-image:
+    name: Build & Scan Wolfi Image (hub3)
+    needs: security-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Authenticate to GCP via Workload Identity Federation (Keyless)
+        if: github.event_name != 'pull_request'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
+
+      - name: Configure Docker for Artifact Registry
+        if: github.event_name != 'pull_request'
+        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
+
+      - name: Build Wolfi image (PR validation only — no push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: seaclaw:pr-${{ github.sha }}
+
+      - name: Build & push Wolfi image to hub3 Artifact Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:staging
+
+      - name: Check Artifact Analysis CVE scan (hub3)
+        if: github.event_name != 'pull_request'
+        run: |
+          IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+          gcloud artifacts docker images describe "$IMAGE" --show-package-vulnerability --format=json || true
