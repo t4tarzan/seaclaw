@@ -32,9 +32,17 @@ test_skill
 .env
 .env.*
 !.env.example
+keys.md
+**/keys.md
+keys/
+**/keys/
 *.key
 *.pem
 *.pgpass
+*credentials*.json
+*service-account*.json
+*.tfstate
+*.tfstate.*
 config.json
 !config/config.example.json
 

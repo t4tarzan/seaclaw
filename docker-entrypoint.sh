@@ -1,56 +1,52 @@
-#!/bin/bash
-set -e
+#!/bin/sh
+set -eu
 
-CONFIG_DIR="/root/.config/seaclaw"
-CONFIG_FILE="$CONFIG_DIR/config.json"
+CONFIG_DIR="${SEACLAW_CONFIG_DIR:-${HOME:-/var/lib/seaclaw}/.config/seaclaw}"
+CONFIG_FILE="${CONFIG_DIR}/config.json"
+
+ensure_headless_config() {
+    mkdir -p "$CONFIG_DIR"
+    if [ ! -f "$CONFIG_FILE" ]; then
+        cat > "$CONFIG_FILE" <<EOF
+{
+  "llm_provider": "${SEACLAW_LLM_PROVIDER:-gemini}",
+  "llm_model": "${SEACLAW_LLM_MODEL:-gemini-2.5-flash}",
+  "arena_size_mb": 16,
+  "db_path": "${CONFIG_DIR}/seaclaw.db"
+}
+EOF
+    fi
+}
 
 case "${1:-run}" in
-    test)
-        echo "=== Running tests (Docker-safe, no ASan) ==="
-        cd /seaclaw
-        make test-docker 2>&1
-        echo ""
-        echo "=== All tests passed ==="
-        ;;
-    shell)
-        exec /bin/bash
-        ;;
-    build)
-        echo "=== Rebuilding release ==="
-        cd /seaclaw
-        make clean && make release 2>&1
-        echo "=== Done ==="
+    gateway)
+        shift
+        ensure_headless_config
+        exec /usr/local/bin/sea_claw --config "$CONFIG_FILE" --gateway "$@"
         ;;
     doctor)
-        exec sea_claw --doctor --config "$CONFIG_FILE"
+        ensure_headless_config
+        exec /usr/local/bin/sea_claw --doctor --config "$CONFIG_FILE"
         ;;
     --help|-h)
-        exec sea_claw --help
+        exec /usr/local/bin/sea_claw --help
         ;;
     --onboard)
-        # Force re-run onboarding
         mkdir -p "$CONFIG_DIR"
         cd "$CONFIG_DIR"
-        exec sea_claw --onboard
+        exec /usr/local/bin/sea_claw --onboard
         ;;
     *)
-        # First launch: if no config exists, run onboarding wizard
-        if [ ! -f "$CONFIG_FILE" ]; then
-            echo ""
-            echo "  ┌─────────────────────────────────────────┐"
-            echo "  │  🦀 Welcome to Sea-Claw (Docker)        │"
-            echo "  │  No configuration found.                 │"
-            echo "  │  Starting first-run setup wizard...      │"
-            echo "  └─────────────────────────────────────────┘"
-            echo ""
-            mkdir -p "$CONFIG_DIR"
-            cd "$CONFIG_DIR"
-            sea_claw --onboard
-            echo ""
-            echo "  Config saved to $CONFIG_FILE"
-            echo "  Starting Sea-Claw..."
-            echo ""
+        if [ "${SEACLAW_HEADLESS:-0}" = "1" ]; then
+            ensure_headless_config
+            exec /usr/local/bin/sea_claw --config "$CONFIG_FILE" --gateway "$@"
         fi
-        exec sea_claw --config "$CONFIG_FILE" "$@"
+        mkdir -p "$CONFIG_DIR"
+        if [ ! -f "$CONFIG_FILE" ]; then
+            echo "Sea-Claw: no config found at $CONFIG_FILE; starting onboarding..."
+            cd "$CONFIG_DIR"
+            /usr/local/bin/sea_claw --onboard
+        fi
+        exec /usr/local/bin/sea_claw --config "$CONFIG_FILE" "$@"
         ;;
 esac

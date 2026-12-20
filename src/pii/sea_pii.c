@@ -16,7 +16,6 @@
 static inline bool is_digit(u8 c) { return c >= '0' && c <= '9'; }
 static inline bool is_alpha(u8 c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 static inline bool is_alnum(u8 c) { return is_digit(c) || is_alpha(c); }
-static inline bool is_word_boundary(u8 c) { return !is_alnum(c) && c != '_'; }
 
 static void add_match(SeaPiiResult* r, SeaPiiCategory cat, u32 offset, u32 len) {
     if (r->count < SEA_PII_MAX_MATCHES) {

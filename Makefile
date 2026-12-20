@@ -50,9 +50,16 @@ else
   $(info [BUILD] Architecture: generic (portable C))
 endif
 
-# Build modes
+# Build modes (set PORTABLE=1 for container/cloud release images without -march=native)
+PORTABLE ?= 0
+ifeq ($(PORTABLE),1)
+  MARCH_FLAG :=
+else
+  MARCH_FLAG := -march=native
+endif
+
 CFLAGS_DEBUG   := $(CFLAGS_BASE) $(ARCH_FLAGS) -O0 -g -DDEBUG -fsanitize=address,undefined
-CFLAGS_RELEASE := $(CFLAGS_BASE) $(ARCH_FLAGS) -O3 -march=native -flto \
+CFLAGS_RELEASE := $(CFLAGS_BASE) $(ARCH_FLAGS) -O3 $(MARCH_FLAG) -flto \
                   -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
 
 # Default to debug for development
