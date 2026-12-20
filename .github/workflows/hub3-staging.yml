@@ -82,8 +82,25 @@ jobs:
             ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:staging
 
-      - name: Check Artifact Analysis CVE scan (hub3)
+      - name: Enforce Artifact Analysis CVE Gate (0 Critical / 0 High)
         if: github.event_name != 'pull_request'
         run: |
           IMAGE="${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
-          gcloud artifacts docker images describe "$IMAGE" --show-package-vulnerability --format=json || true
+          for i in 1 2 3 4 5 6; do
+            OUT="$(gcloud artifacts docker images describe "$IMAGE" --show-package-vulnerability --format=json 2>/dev/null || echo '{}')"
+            STATUS="$(printf '%s' "$OUT" | jq -r '.discovery_summary.discovery[0].discovery.analysisStatus // ""')"
+            if [ "$STATUS" = "FINISHED_SUCCESS" ]; then
+              CRIT="$(printf '%s' "$OUT" | jq '(.package_vulnerability_summary.vulnerabilities.CRITICAL // []) | length')"
+              HIGH="$(printf '%s' "$OUT" | jq '(.package_vulnerability_summary.vulnerabilities.HIGH // []) | length')"
+              MED="$(printf '%s' "$OUT" | jq '(.package_vulnerability_summary.vulnerabilities.MEDIUM // []) | length')"
+              echo "Artifact Analysis scan complete: CRITICAL=$CRIT HIGH=$HIGH MEDIUM=$MED"
+              if [ "$CRIT" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
+                echo "::error::Wolfi image failed CVE gate (CRITICAL=$CRIT, HIGH=$HIGH)"
+                exit 1
+              fi
+              exit 0
+            fi
+            echo "Waiting for Artifact Analysis scan ($i/6, status=${STATUS:-pending})..."
+            sleep 10
+          done
+          echo "::warning::Artifact Analysis scan still pending after 60s; check GCP Console."

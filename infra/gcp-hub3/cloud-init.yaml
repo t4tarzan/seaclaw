@@ -1,0 +1,73 @@
+#cloud-config
+# Container-Optimized OS (COS) cloud-init for Sea-Claw on hub3-t4tarzan
+# - Formats (first boot only) and mounts persistent disk google-seaclaw-data at /var/lib/seaclaw
+# - Runs hardened Chainguard Wolfi container (nonroot 65532, read-only rootfs, cap-drop=ALL)
+# - Pulls optional runtime secrets from GCP Secret Manager into tmpfs (/run/seaclaw) only (pure bash/curl/base64)
+# - Ships container stdout/stderr directly to Google Cloud Logging (gcplogs)
+
+write_files:
+  - path: /etc/systemd/system/seaclaw.service
+    permissions: "0644"
+    owner: root:root
+    content: |
+      [Unit]
+      Description=Sea-Claw Sovereign Agent (Wolfi nonroot on hub3)
+      After=network-online.target docker.service
+      Wants=network-online.target
+      Requires=docker.service
+
+      [Service]
+      Type=simple
+      Restart=always
+      RestartSec=10
+      Environment=HOME=/root
+      Environment=IMAGE=us-central1-docker.pkg.dev/hub3-t4tarzan/hub3-apps/seaclaw:staging
+      ExecStartPre=/bin/bash -c ' \
+        set -euo pipefail; \
+        DEV=/dev/disk/by-id/google-seaclaw-data; \
+        mkdir -p /var/lib/seaclaw; \
+        if [ -b "$DEV" ]; then \
+          blkid "$DEV" >/dev/null 2>&1 || mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$DEV"; \
+          mountpoint -q /var/lib/seaclaw || mount -o discard,defaults "$DEV" /var/lib/seaclaw; \
+        fi; \
+        chown -R 65532:65532 /var/lib/seaclaw; \
+        chmod 700 /var/lib/seaclaw; \
+        docker-credential-gcr configure-docker --registries=us-central1-docker.pkg.dev; \
+        docker pull "$IMAGE"; \
+        docker rm -f seaclaw >/dev/null 2>&1 || true; \
+        mkdir -p /run/seaclaw; chmod 700 /run/seaclaw; \
+        TOKEN="$(curl -fsS -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | sed -n "s/.*\"access_token\":\"\([^\"]*\)\".*/\1/p")"; \
+        : > /run/seaclaw/env; chmod 600 /run/seaclaw/env; \
+        fetch_secret() { \
+          local secret_name="$1" env_key="$2" b64 val; \
+          b64="$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://secretmanager.googleapis.com/v1/projects/hub3-t4tarzan/secrets/${secret_name}/versions/latest:access" 2>/dev/null | tr -d "\n" | sed -n "s/.*\"data\":[[:space:]]*\"\([^\"]*\)\".*/\1/p" || true)"; \
+          if [ -n "$b64" ]; then \
+            val="$(printf "%s" "$b64" | base64 -d 2>/dev/null | tr -d "\r\n" || true)"; \
+            if [ -n "$val" ]; then printf "%s=%s\n" "$env_key" "$val" >> /run/seaclaw/env; fi; \
+          fi; \
+        }; \
+        fetch_secret seaclaw-gemini-api-key GEMINI_API_KEY; \
+        fetch_secret seaclaw-telegram-bot-token TELEGRAM_BOT_TOKEN; \
+        fetch_secret seaclaw-telegram-chat-id TELEGRAM_CHAT_ID \
+      '
+      ExecStart=/usr/bin/docker run --rm --name seaclaw \
+        --user 65532:65532 \
+        --read-only \
+        --cap-drop=ALL \
+        --security-opt=no-new-privileges:true \
+        --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+        -v /var/lib/seaclaw:/var/lib/seaclaw:rw \
+        -e SEACLAW_HEADLESS=1 \
+        -e SEACLAW_CONFIG_DIR=/var/lib/seaclaw \
+        --env-file /run/seaclaw/env \
+        --log-driver=gcplogs \
+        us-central1-docker.pkg.dev/hub3-t4tarzan/hub3-apps/seaclaw:staging gateway
+      ExecStop=/usr/bin/docker stop -t 15 seaclaw
+      ExecStopPost=/bin/rm -f /run/seaclaw/env
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now seaclaw.service
