@@ -1,0 +1,42 @@
+# Sea-Claw Web Console — Chainguard Wolfi Minimal Runtime (Cloud Run, nonroot 65532)
+# Zero external npm dependencies; wraps the compiled portable C11 sea_claw binary
+# behind a Secret Manager STAGING_PIN gate.
+
+# ── Stage 1: Build Portable C11 Binary (Wolfi) ────────────────
+FROM cgr.dev/chainguard/wolfi-base:latest AS builder
+
+RUN apk add --no-cache \
+        build-base \
+        curl-dev \
+        sqlite-dev \
+        ca-certificates
+
+WORKDIR /build
+COPY . .
+
+RUN make clean && make ARCH=generic PORTABLE=1 release
+
+# ── Stage 2: Minimal Runtime (Wolfi + libcurl + sqlite + nodejs-24, nonroot) ──
+FROM cgr.dev/chainguard/wolfi-base:latest
+
+RUN apk add --no-cache \
+        libcurl-openssl4 \
+        sqlite-libs \
+        ca-certificates \
+        nodejs-24 \
+    && mkdir -p /app/web /tmp/seaclaw \
+    && chown -R 65532:65532 /app /tmp/seaclaw
+
+WORKDIR /app
+COPY --from=builder /build/dist/sea_claw /usr/local/bin/sea_claw
+COPY --chown=65532:65532 web/server.cjs /app/web/server.cjs
+
+ENV NODE_ENV=production \
+    PORT=8080 \
+    SEACLAW_BIN=/usr/local/bin/sea_claw \
+    SEACLAW_CONFIG_DIR=/tmp/seaclaw \
+    HOME=/tmp/seaclaw
+
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["node", "/app/web/server.cjs"]
